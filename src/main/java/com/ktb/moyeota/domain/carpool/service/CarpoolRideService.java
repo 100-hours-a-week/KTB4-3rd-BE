@@ -1,6 +1,7 @@
 package com.ktb.moyeota.domain.carpool.service;
 
 import com.ktb.moyeota.domain.carpool.error.CarpoolErrorCode;
+import com.ktb.moyeota.domain.carpool.event.CarpoolRideEndedEvent;
 import com.ktb.moyeota.domain.carpool.event.CarpoolRideStartedEvent;
 import com.ktb.moyeota.domain.carpool.model.CarpoolDetail;
 import com.ktb.moyeota.domain.carpool.repository.CarpoolParticipantRepository;
@@ -10,8 +11,10 @@ import com.ktb.moyeota.domain.chat.entity.CompanionParticipant;
 import com.ktb.moyeota.domain.chat.repository.ChatRoomRepository;
 import com.ktb.moyeota.domain.chat.service.ChatSystemMessageService;
 import com.ktb.moyeota.domain.companion.entity.Companion;
+import com.ktb.moyeota.domain.companion.entity.CompanionKind;
 import com.ktb.moyeota.domain.companion.entity.CompanionStatus;
 import com.ktb.moyeota.domain.companion.error.CompanionErrorCode;
+import com.ktb.moyeota.domain.companion.event.CompanionParticipantLeftEvent;
 import com.ktb.moyeota.global.exception.BusinessException;
 import java.time.Clock;
 import java.time.Duration;
@@ -66,7 +69,7 @@ public class CarpoolRideService {
             throw new BusinessException(CarpoolErrorCode.HOST_CANNOT_LEAVE);
         }
         carpool.leaveCarpool(leaver);
-        chatSystemMessageService.leave(findChatRoom(carpool), leaver.getUser());
+        eventPublisher.publishEvent(new CompanionParticipantLeftEvent(carpoolId, CompanionKind.CARPOOL, userId));
     }
 
     @Transactional(readOnly = true)
@@ -110,14 +113,13 @@ public class CarpoolRideService {
     private void startRide(Companion carpool) {
         LocalDateTime startedAt = LocalDateTime.now(clock);
         carpool.startRide(startedAt);
-        chatSystemMessageService.rideStarted(findChatRoom(carpool));
         eventPublisher.publishEvent(new CarpoolRideStartedEvent(carpool.getId(), startedAt,
                 carpool.getOriginLat(), carpool.getOriginLng(), carpool.getDestLat(), carpool.getDestLng()));
     }
 
     private void completeRide(Companion carpool) {
         carpool.completeCarpoolRide(carpoolParticipantRepository.findPendingParticipants(carpool.getId()));
-        chatSystemMessageService.rideEnded(findChatRoom(carpool));
+        eventPublisher.publishEvent(new CarpoolRideEndedEvent(carpool.getId()));
     }
 
     private ChatRoom findChatRoom(Companion carpool) {

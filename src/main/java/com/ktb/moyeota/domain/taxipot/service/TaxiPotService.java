@@ -5,8 +5,11 @@ import com.ktb.moyeota.domain.chat.entity.CompanionParticipant;
 import com.ktb.moyeota.domain.chat.repository.ChatRoomRepository;
 import com.ktb.moyeota.domain.chat.service.ChatSystemMessageService;
 import com.ktb.moyeota.domain.companion.entity.Companion;
+import com.ktb.moyeota.domain.companion.entity.CompanionKind;
 import com.ktb.moyeota.domain.companion.entity.CompanionStatus;
 import com.ktb.moyeota.domain.companion.error.CompanionErrorCode;
+import com.ktb.moyeota.domain.companion.event.CompanionParticipantJoinedEvent;
+import com.ktb.moyeota.domain.companion.event.CompanionParticipantLeftEvent;
 import com.ktb.moyeota.domain.settlement.entity.Settlement;
 import com.ktb.moyeota.domain.settlement.repository.SettlementRepository;
 import com.ktb.moyeota.domain.taxipot.config.TaxiPotMatchingProperties;
@@ -16,6 +19,7 @@ import com.ktb.moyeota.domain.taxipot.error.TaxiPotErrorCode;
 import com.ktb.moyeota.domain.taxipot.event.TaxiPotLeftEvent;
 import com.ktb.moyeota.domain.taxipot.event.TaxiPotMatchCanceledEvent;
 import com.ktb.moyeota.domain.taxipot.event.TaxiPotMatchRequestedEvent;
+import com.ktb.moyeota.domain.taxipot.event.TaxiPotRideEndedEvent;
 import com.ktb.moyeota.domain.taxipot.event.TaxiPotRideStartedEvent;
 import com.ktb.moyeota.domain.taxipot.matching.GeoPoint;
 import com.ktb.moyeota.domain.taxipot.matching.RegionCell;
@@ -113,7 +117,8 @@ public class TaxiPotService {
                         command.originLat(), command.originLng(), command.destLat(), command.destLng(), departureAt)
                 .map(matched -> joinTaxiPot(matched, user))
                 .orElseGet(() -> openTaxiPot(user, command, departureAt));
-        chatSystemMessageService.enter(chatRoom, user);
+        eventPublisher.publishEvent(new CompanionParticipantJoinedEvent(
+                chatRoom.getCompanion().getId(), CompanionKind.TAXI_POT, user.getId()));
         return toCurrentTaxiPot(chatRoom.getCompanion(), chatRoom.getId());
     }
 
@@ -147,8 +152,8 @@ public class TaxiPotService {
             return;
         }
         eventPublisher.publishEvent(new TaxiPotLeftEvent(taxiPotId, userId));
+        eventPublisher.publishEvent(new CompanionParticipantLeftEvent(taxiPotId, CompanionKind.TAXI_POT, userId));
         ChatRoom chatRoom = findChatRoom(taxiPot);
-        chatSystemMessageService.leave(chatRoom, leaver.getUser());
         if (taxiPot.getStatus() == CompanionStatus.CANCELED) {
             chatRoom.close();
         }
@@ -228,7 +233,6 @@ public class TaxiPotService {
     private void startRide(Companion taxiPot) {
         LocalDateTime startedAt = LocalDateTime.now(clock);
         taxiPot.startRide(startedAt);
-        chatSystemMessageService.rideStarted(findChatRoom(taxiPot));
         eventPublisher.publishEvent(new TaxiPotRideStartedEvent(taxiPot.getId(), startedAt,
                 taxiPot.getOriginLat(), taxiPot.getOriginLng(), taxiPot.getDestLat(), taxiPot.getDestLng()));
     }
@@ -236,9 +240,7 @@ public class TaxiPotService {
     private void completeRide(Companion taxiPot) {
         taxiPot.endRide();
         settlementRepository.save(Settlement.open(taxiPot));
-        ChatRoom chatRoom = findChatRoom(taxiPot);
-        chatSystemMessageService.rideEnded(chatRoom);
-        chatSystemMessageService.requestMeter(chatRoom);
+        eventPublisher.publishEvent(new TaxiPotRideEndedEvent(taxiPot.getId()));
     }
 
     private ChatRoom joinTaxiPot(Companion taxiPot, User user) {

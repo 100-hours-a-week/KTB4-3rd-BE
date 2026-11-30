@@ -8,10 +8,15 @@ spring:
     url: jdbc:h2:mem:moyeota-test;DB_CLOSE_DELAY=-1
     username: sa
     password:
+    hikari:
+      auto-commit: false
   jpa:
     open-in-view: false
     hibernate:
       ddl-auto: create-drop
+  mongodb:
+    representation:
+      uuid: standard
   data:
     redis:
       timeout: 200ms
@@ -24,6 +29,7 @@ spring:
 
 moyeota:
   auth:
+    expired-signup-session-sweep-delay: 1h
     jwt:
       secret: test-only-moyeota-access-token-secret-0123456789
       issuer: moyeota
@@ -63,6 +69,7 @@ moyeota:
     ride-start-sweep-delay: 10s
     ride-end-sweep-delay: 10s
     auto-cancel-sweep-delay: 10m
+    request-expire-sweep-delay: 5m
   chat:
     close-sweep-delay: 10m
   settlement:

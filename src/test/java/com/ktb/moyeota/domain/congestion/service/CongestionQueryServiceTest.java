@@ -5,18 +5,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ktb.moyeota.domain.congestion.cache.CachedSpot;
 import com.ktb.moyeota.domain.congestion.cache.CongestionLatestCache;
+import com.ktb.moyeota.domain.congestion.cache.SpotsInBounds;
 import com.ktb.moyeota.domain.congestion.config.CongestionWindowProperties;
 import com.ktb.moyeota.domain.congestion.document.CauseReport;
 import com.ktb.moyeota.domain.congestion.document.SpotType;
+import com.ktb.moyeota.domain.congestion.dto.CongestionSpotItem;
+import com.ktb.moyeota.domain.congestion.dto.CongestionSpotSearchRequest;
+import com.ktb.moyeota.domain.congestion.dto.CongestionSpotSearchResponse;
 import com.ktb.moyeota.domain.congestion.error.CongestionErrorCode;
 import com.ktb.moyeota.domain.congestion.model.CauseCode;
 import com.ktb.moyeota.domain.congestion.model.CongestionLevel;
 import com.ktb.moyeota.domain.congestion.repository.SpotRepository;
 import com.ktb.moyeota.domain.congestion.status.CongestionStatus;
 import com.ktb.moyeota.domain.congestion.window.CongestionWindowCalculator;
+import com.ktb.moyeota.global.common.Viewport;
 import com.ktb.moyeota.global.config.MongoTestContainerConfig;
 import com.ktb.moyeota.global.config.RedisTestContainerConfig;
 import com.ktb.moyeota.global.exception.BusinessException;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -35,6 +41,7 @@ import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.task.SyncTaskExecutor;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
@@ -45,6 +52,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 class CongestionQueryServiceTest {
 
     private static final Long PANGYO = 101L;
+    private static final CongestionSpotSearchRequest PANGYO_VIEW = new CongestionSpotSearchRequest(
+            new BigDecimal("37.38"), new BigDecimal("127.10"), new BigDecimal("37.41"), new BigDecimal("127.13"));
     private static final List<CauseReport> RUSH_HOUR = List.of(new CauseReport(CauseCode.RUSH_HOUR, 3));
 
     @Autowired
@@ -65,7 +74,8 @@ class CongestionQueryServiceTest {
     @BeforeEach
     void setUp() {
         mongoTemplate.dropCollection("spots");
-        redisTemplate.delete("congestion:spots:latest");
+        redisTemplate.delete(List.of("congestion:spots:latest", "congestion:spots:geo", "congestion:spots:loaded",
+                "congestion:spots:reloading"));
     }
 
     @Test
@@ -139,7 +149,7 @@ class CongestionQueryServiceTest {
     void usesResultWindowEndAfterFailure() {
         latestCache.put(new CachedSpot(PANGYO, SpotType.STATION, "판교역", 37.3948, 127.1112,
                 CongestionStatus.CONGESTED, CongestionLevel.MEDIUM, RUSH_HOUR, "출근 인파로 혼잡", 3,
-                at("07:20"), at("07:30"), at("07:20"), at("07:10")));
+                at("07:20"), at("07:30"), at("07:20"), at("07:10"), 1L));
 
         assertThat(findSpotAt("07:22").windowEnd()).isEqualTo(at("07:10"));
     }
@@ -166,9 +176,47 @@ class CongestionQueryServiceTest {
         assertThat(findSpotAt("07:21").analyzing()).isFalse();
     }
 
+    @Test
+    @DisplayName("결과만 캐시에 있고 위치 키를 다 채운 적이 없으면 MongoDB 화면 범위로 답하고 캐시를 다시 채운다")
+    void reloadsCacheBeforeListingWhenNotIndexed() {
+        insertSpotWithResult(PANGYO, "판교역", 37.3948, 127.1112);
+        insertSpotWithResult(102L, "정자역", 37.3670, 127.1083);
+        latestCache.put(result(CongestionStatus.CONGESTED, RUSH_HOUR, at("07:10"), at("07:10")));
+
+        CongestionSpotSearchResponse response = queryServiceAt("07:15").findSpotsInBounds(PANGYO_VIEW);
+
+        assertThat(response.items()).extracting(CongestionSpotItem::id).containsExactly(PANGYO);
+        assertThat(latestCache.findInBounds(new Viewport(PANGYO_VIEW.swLat(), PANGYO_VIEW.swLng(),
+                PANGYO_VIEW.neLat(), PANGYO_VIEW.neLng()))).isInstanceOfSatisfying(SpotsInBounds.Found.class,
+                found -> assertThat(found.spots()).extracting(CachedSpot::status)
+                        .containsExactly(CongestionStatus.CROWDED));
+    }
+
+    private void insertSpotWithResult(Long id, String name, double lat, double lng) {
+        mongoTemplate.getCollection("spots").insertOne(new Document("_id", id)
+                .append("type", "STATION")
+                .append("name", name)
+                .append("location", new Document("type", "Point").append("coordinates", List.of(lng, lat)))
+                .append("status", "CROWDED")
+                .append("causes", List.of())
+                .append("calculated_at", Date.from(at("07:10")))
+                .append("result_window_end", Date.from(at("07:10")))
+                .append("valid_until", Date.from(at("07:30")))
+                .append("version", 2L));
+    }
+
+    private CongestionQueryService queryServiceAt(String time) {
+        return new CongestionQueryService(latestCache, reloader(), spotRepository, calculator,
+                Clock.fixed(at(time), ZoneOffset.UTC));
+    }
+
     private CongestionSpotDetail findSpotAt(String time) {
         Clock clock = Clock.fixed(at(time), ZoneOffset.UTC);
-        return new CongestionQueryService(latestCache, spotRepository, calculator, clock).findSpot(PANGYO);
+        return new CongestionQueryService(latestCache, reloader(), spotRepository, calculator, clock).findSpot(PANGYO);
+    }
+
+    private CongestionCacheReloader reloader() {
+        return new CongestionCacheReloader(latestCache, spotRepository, new SyncTaskExecutor());
     }
 
     private CachedSpot result(CongestionStatus status, List<CauseReport> causes, Instant windowEnd,
@@ -176,7 +224,7 @@ class CongestionQueryServiceTest {
         Instant validUntil = calculator.windowContaining(calculator.windowContaining(windowEnd).end().toInstant())
                 .end().toInstant();
         return new CachedSpot(PANGYO, SpotType.STATION, "판교역", 37.3948, 127.1112, status, CongestionLevel.MEDIUM,
-                causes, "출근 인파로 혼잡", 3, windowEnd, validUntil, pendingWindowEnd, windowEnd);
+                causes, "출근 인파로 혼잡", 3, windowEnd, validUntil, pendingWindowEnd, windowEnd, 1L);
     }
 
     private static Instant at(String time) {
@@ -188,7 +236,7 @@ class CongestionQueryServiceTest {
 
         @Bean
         CongestionWindowProperties congestionWindowProperties() {
-            return new CongestionWindowProperties(7, 10, 17, 20);
+            return new CongestionWindowProperties(7, 10, 17, 20, 10, 60);
         }
     }
 }

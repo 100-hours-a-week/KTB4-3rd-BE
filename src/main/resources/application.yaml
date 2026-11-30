@@ -6,10 +6,15 @@ spring:
   jackson:
     time-zone: Asia/Seoul
     property-naming-strategy: SNAKE_CASE
+  datasource:
+    hikari:
+      auto-commit: false
   jpa:
     open-in-view: false
   mongodb:
     uri: ${MONGODB_URI:mongodb://localhost:27017/moyeota}
+    representation:
+      uuid: standard
   data:
     redis:
       host: ${REDIS_HOST:localhost}
@@ -24,6 +29,9 @@ spring:
       application-id: moyeota-matching
       properties:
         processing.guarantee: exactly_once_v2
+        deserialization.exception.handler: org.apache.kafka.streams.errors.LogAndContinueExceptionHandler
+        processing.exception.handler: org.apache.kafka.streams.errors.LogAndContinueProcessingExceptionHandler
+        errors.dead.letter.queue.topic.name: matching.request-dlt
   task:
     execution:
       mode: force
@@ -37,6 +45,7 @@ sentry:
 moyeota:
   auth:
     session-store: jpa
+    expired-signup-session-sweep-delay: 1h
     jwt:
       issuer: moyeota
       access-token-ttl: 30m
@@ -71,8 +80,12 @@ moyeota:
     ride-start-sweep-delay: 10s
     ride-end-sweep-delay: 10s
     auto-cancel-sweep-delay: 10m
+    request-expire-sweep-delay: 5m
   chat:
     close-sweep-delay: 10m
+    message-store: mysql
+    system-message:
+      mode: direct
   settlement:
     meter-analysis:
       mode: http
